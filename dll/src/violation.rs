@@ -1,19 +1,21 @@
 // Keeps the client's own Luau integrity markers in the state the external
 // violation reader expects. The module toggles these fields while it runs;
 // this thread restores them between ticks so an external reader sees a clean
-// process. All offsets are for build 2c6fd5e09aaf4cfa; spawn() is disabled
-// until those offsets are retargeted to the live client.
+// process. Offsets come from the generated profile of the live client.
 #![allow(unsafe_op_in_unsafe_fn)]
 
+use crate::config;
+use crate::profile as p;
 use crate::{state, util, win};
 use core::ffi::c_void;
 use core::mem;
 use core::ptr;
-use core::sync::atomic::{AtomicU8, Ordering};
-use std::fs::File;
+use core::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 use std::io::Write;
 
 static DIAG: AtomicU8 = AtomicU8::new(0);
+static LAST_CTX: AtomicUsize = AtomicUsize::new(0);
+static LAST_PATH: AtomicU8 = AtomicU8::new(0);
 
 fn diag(msg: &str) {
     let _ = DIAG.swap(1, Ordering::AcqRel);
@@ -26,10 +28,15 @@ fn diag(msg: &str) {
     }
 }
 
-const DATAMODEL_ARBITER_RVA: usize = 0x008E_1638;
+// Struct offsets verified against the client's own module offsets. The
+// scheduler bases and heartbeat name come from hyperion_new.hpp.
+const JOB_END_DELTA: usize = 8;
+const JOB_SCRIPT_CONTEXT: usize = 0x1C0;
+const JOB_STRIDE: usize = 0x18;
+const JOB_SCAN: usize = 64;
 const ARBITER_TO_DATAMODEL: usize = 0x1F0;
 const CHILDREN: usize = 0x70;
-const SCRIPT_CONTEXT: usize = 0x440;
+const SCRIPT_CONTEXT_FROM_CHILD: usize = 0x440;
 const REQUIRE_BYPASS: usize = 0xBC4;
 const STATE_MODE: usize = 0x15E8;
 const LUA_STATE_SLOTS: [usize; 2] = [0x418, 0x708];
@@ -68,19 +75,20 @@ unsafe fn read_u32(addr: usize) -> Option<u32> {
     Some(ptr::read_unaligned(addr as *const u32))
 }
 
+unsafe fn read_u8(addr: usize) -> Option<u8> {
+    if !committed(addr, 1) {
+        return None;
+    }
+    Some(ptr::read_unaligned(addr as *const u8))
+}
+
 unsafe fn write_u8(addr: usize, value: u8) -> bool {
     if !committed(addr, 1) {
         return false;
     }
     let at = addr as *mut u8;
     let mut old = 0u32;
-    if win::VirtualProtect(
-        at as *mut c_void,
-        1,
-        win::PAGE_READWRITE,
-        &mut old,
-    ) == 0
-    {
+    if win::VirtualProtect(at as *mut c_void, 1, win::PAGE_READWRITE, &mut old) == 0 {
         return false;
     }
     ptr::write_unaligned(at, value);
@@ -95,13 +103,7 @@ unsafe fn write_u32(addr: usize, value: u32) -> bool {
     }
     let at = addr as *mut u32;
     let mut old = 0u32;
-    if win::VirtualProtect(
-        at as *mut c_void,
-        4,
-        win::PAGE_READWRITE,
-        &mut old,
-    ) == 0
-    {
+    if win::VirtualProtect(at as *mut c_void, 4, win::PAGE_READWRITE, &mut old) == 0 {
         return false;
     }
     ptr::write_unaligned(at, value);
@@ -117,39 +119,90 @@ fn decrypt_lua_state(slot_addr: usize, raw: u64) -> usize {
     ((hi as usize) << 32) | (lo as usize)
 }
 
-unsafe fn tick() -> Option<bool> {
+// A script context is only plausible when the two fields we care about look
+// like the values the client itself writes. This keeps a wrong RVA from being
+// treated as a hit and writing into unrelated memory.
+unsafe fn plausible_script_context(ctx: usize) -> bool {
+    let Some(bypass) = read_u8(ctx + REQUIRE_BYPASS) else {
+        return false;
+    };
+    let Some(mode) = read_u32(ctx + STATE_MODE) else {
+        return false;
+    };
+    bypass <= 1 && mode <= 16
+}
+
+// Path A: TaskScheduler job list -> Heartbeat job -> ScriptContext. The job
+// name pointer is the heartbeat string from the profile.
+unsafe fn from_heartbeat_job(base: usize) -> Option<usize> {
+    let scheduler = read_u64(base + p::RAW_TASKSCHEDULER as usize)? as usize;
+    let wanted = base + p::HEARTBEAT_NAME as usize;
+    let begin = read_u64(scheduler + p::JOB_START as usize)? as usize;
+    let end = read_u64(scheduler + p::JOB_START as usize + JOB_END_DELTA)? as usize;
+    if begin == 0 || end <= begin || end - begin > JOB_STRIDE * JOB_SCAN {
+        return None;
+    }
+    let mut job = begin;
+    while job < end {
+        let name = read_u64(job + p::HEARTBEAT_NAME_OFFSET as usize).unwrap_or(0) as usize;
+        if name == wanted {
+            if let Some(ctx) = read_u64(job + JOB_SCRIPT_CONTEXT) {
+                let ctx = ctx as usize;
+                if plausible_script_context(ctx) {
+                    return Some(ctx);
+                }
+            }
+        }
+        job = job.saturating_add(JOB_STRIDE);
+    }
+    None
+}
+
+// Path B: the older FakeDataModel chain, kept as a fallback because builds
+// differ in where the scheduler exposes its DataModel.
+unsafe fn from_arbiter(base: usize) -> Option<usize> {
+    let arbiter = read_u64(base + p::RAW_TASKSCHEDULER as usize)? as usize;
+    let datamodel = read_u64(arbiter + ARBITER_TO_DATAMODEL)? as usize;
+    let children_root = read_u64(datamodel + CHILDREN)? as usize;
+    let first_child = read_u64(children_root)? as usize;
+    let ctx = read_u64(first_child + SCRIPT_CONTEXT_FROM_CHILD)? as usize;
+    plausible_script_context(ctx).then_some(ctx)
+}
+
+unsafe fn tick() -> Option<&'static str> {
     let base = state::base() as usize;
     if base == 0 {
         return None;
     }
 
-    let Some(arbiter) = read_u64(base + DATAMODEL_ARBITER_RVA) else { diag("arbiter"); return None };
-    let Some(datamodel) = read_u64(arbiter as usize + ARBITER_TO_DATAMODEL) else {
-        diag(&format!("datamodel arb={arbiter:X} at={:X} committed={}",
-            arbiter as usize + ARBITER_TO_DATAMODEL,
-            committed(arbiter as usize + ARBITER_TO_DATAMODEL, 8)));
-        return None
+    let (ctx, path) = match from_heartbeat_job(base) {
+        Some(ctx) => (ctx, "heartbeat"),
+        None => (from_arbiter(base)?, "arbiter"),
     };
-    let Some(children_root) = read_u64(datamodel as usize + CHILDREN) else { diag("children root"); return None };
-    let Some(first_child) = read_u64(children_root as usize) else { diag("first child"); return None };
-    let Some(script_ctx) = read_u64(first_child as usize + SCRIPT_CONTEXT) else { diag("script ctx"); return None };
-    diag(&format!("base={base:X} arb={arbiter:X} dm={datamodel:X} cc={children_root:X} child={first_child:X} sc={script_ctx:X}"));
+    let path_id = if path == "heartbeat" { 1u8 } else { 2u8 };
+    if LAST_CTX.load(Ordering::Acquire) != ctx || LAST_PATH.load(Ordering::Acquire) != path_id {
+        LAST_CTX.store(ctx, Ordering::Release);
+        LAST_PATH.store(path_id, Ordering::Release);
+        diag(&format!(
+            "base={base:X} ctx={ctx:X} path={path} job={:X} name={:X}",
+            p::RAW_TASKSCHEDULER, p::HEARTBEAT_NAME
+        ));
+    }
 
     let mut changed = false;
 
-    if read_u8(script_ctx as usize + REQUIRE_BYPASS) == Some(1) {
-        changed |= write_u8(script_ctx as usize + REQUIRE_BYPASS, 0);
+    if read_u8(ctx + REQUIRE_BYPASS) == Some(1) {
+        changed |= write_u8(ctx + REQUIRE_BYPASS, 0);
     }
 
-    // State mode is healthy below 3; the reader treats >=3 as a violation.
-    if let Some(mode) = read_u32(script_ctx as usize + STATE_MODE) {
+    if let Some(mode) = read_u32(ctx + STATE_MODE) {
         if mode >= 3 {
-            changed |= write_u32(script_ctx as usize + STATE_MODE, 1);
+            changed |= write_u32(ctx + STATE_MODE, 1);
         }
     }
 
     for slot_off in LUA_STATE_SLOTS {
-        let slot_addr = script_ctx as usize + slot_off;
+        let slot_addr = ctx + slot_off;
         let Some(raw) = read_u64(slot_addr) else { continue };
         let lua_state = decrypt_lua_state(slot_addr, raw);
         let Some(global) = read_u64(lua_state + LUA_STATE_GLOBAL) else { continue };
@@ -161,18 +214,80 @@ unsafe fn tick() -> Option<bool> {
         }
     }
 
-    Some(changed)
+    if changed {
+        Some(path)
+    } else {
+        None
+    }
 }
 
-unsafe fn read_u8(addr: usize) -> Option<u8> {
-    if !committed(addr, 1) {
-        return None;
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    unsafe fn alloc(size: usize) -> usize {
+        win::VirtualAlloc(
+            ptr::null_mut(),
+            size,
+            win::MEM_COMMIT | win::MEM_RESERVE,
+            win::PAGE_READWRITE,
+        ) as usize
     }
-    unsafe { Some(ptr::read_unaligned(addr as *const u8)) }
+
+    #[test]
+    fn heartbeat_path_finds_the_script_context() {
+        let _guard = crate::testlock::lock();
+        unsafe {
+            let base = alloc(0x940_0000);
+            assert_ne!(base, 0);
+            let scheduler = base + 0x1_0000;
+            let job = base + 0x2_0000;
+            let ctx = base + 0x3_0000;
+            ptr::write_unaligned((base + p::RAW_TASKSCHEDULER as usize) as *mut u64, scheduler as u64);
+            ptr::write_unaligned((scheduler + p::JOB_START as usize) as *mut u64, job as u64);
+            ptr::write_unaligned(
+                (scheduler + p::JOB_START as usize + JOB_END_DELTA) as *mut u64,
+                (job + JOB_STRIDE) as u64,
+            );
+            ptr::write_unaligned(
+                (job + p::HEARTBEAT_NAME_OFFSET as usize) as *mut u64,
+                (base + p::HEARTBEAT_NAME as usize) as u64,
+            );
+            ptr::write_unaligned((job + JOB_SCRIPT_CONTEXT) as *mut u64, ctx as u64);
+            ptr::write_unaligned((ctx + REQUIRE_BYPASS) as *mut u8, 1);
+            ptr::write_unaligned((ctx + STATE_MODE) as *mut u32, 5);
+            assert_eq!(from_heartbeat_job(base), Some(ctx));
+        }
+    }
+
+    #[test]
+    fn arbiter_path_falls_back_to_the_older_chain() {
+        let _guard = crate::testlock::lock();
+        unsafe {
+            let base = alloc(0x940_0000);
+            assert_ne!(base, 0);
+            let arbiter = base + 0x1_0000;
+            let datamodel = base + 0x2_0000;
+            let children = base + 0x3_0000;
+            let child = base + 0x4_0000;
+            let ctx = base + 0x5_0000;
+            ptr::write_unaligned((base + p::RAW_TASKSCHEDULER as usize) as *mut u64, arbiter as u64);
+            ptr::write_unaligned((arbiter + ARBITER_TO_DATAMODEL) as *mut u64, datamodel as u64);
+            ptr::write_unaligned((datamodel + CHILDREN) as *mut u64, children as u64);
+            ptr::write_unaligned(children as *mut u64, child as u64);
+            ptr::write_unaligned((child + SCRIPT_CONTEXT_FROM_CHILD) as *mut u64, ctx as u64);
+            ptr::write_unaligned((ctx + REQUIRE_BYPASS) as *mut u8, 0);
+            ptr::write_unaligned((ctx + STATE_MODE) as *mut u32, 1);
+            assert_eq!(from_arbiter(base), Some(ctx));
+        }
+    }
 }
 
 pub fn spawn() {
-    let _ = util::wr; // keep the helper linked for future data patches
+    if !config::VIOLATION_ENABLE {
+        return;
+    }
+    let _ = util::wr; // keep the write helper linked for future data patches
     let _ = win::Sleep;
     let _ = std::thread::Builder::new()
         .name("emu-violation-fixer".into())
