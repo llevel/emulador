@@ -465,7 +465,7 @@ const IOCTL_STORAGE_QUERY_PROPERTY: u32 = 0x002D_1400;
 // IAT slot of kernel32!DeviceIoControl after imp() resolves it. Only this
 // source is imported by the client, so it is the one that can be proven
 // installed; the rest ride the GetProcAddress table and stay unproven at boot.
-const DEVICE_IO_RVA: u32 = 0x064384E0;
+const DEVICE_IO_RVA: u32 = 0x0657E4C0;
 
 // HwidRead carries the source in a0 so `xtask detlog --kind HwidRead` says
 // which surface the client touched without decoding a symbol table.

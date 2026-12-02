@@ -875,7 +875,7 @@ const NTDLL: [u16; 10] = [0x6E, 0x74, 0x64, 0x6C, 0x6C, 0x2E, 0x64, 0x6C, 0x6C, 
 // IAT slot of kernel32!GetProcAddress after imp() resolves it (profile Import
 // table). The ntdll wrappers are reachable only through this pointer, so the
 // boot check reads the slot that the client will actually call.
-const GETPROC_RVA: u32 = 0x06438D68;
+const GETPROC_RVA: u32 = 0x0657ED58;
 
 // Proves the detour is reachable through the client's own GetProcAddress slot,
 // not just through our private table. `gpa` is the value already installed in

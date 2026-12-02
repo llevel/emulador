@@ -5,8 +5,8 @@ for the Windows x64 client. It is a drop-in `RobloxPlayerBeta.dll`: the client
 executable imports a single symbol, `run`, from that DLL, so replacing the file
 is the entire installation.
 
-Target client build: `0.748.0.7481526` (version folder
-`version-2c6fd5e09aaf4cfa`). All offsets, import slots, gate patches and
+Target client build: `0.749.0.7491426` (version folder
+`version-a6be0dc9d0dd480e`). All offsets, import slots, gate patches and
 service rules in `dll/src/profile.rs` are bound to that build.
 
 ---
@@ -451,7 +451,7 @@ Requirements:
 cargo build --release
 ```
 
-Output: `target\release\roblox_player_beta.dll`.
+Output: `target\release\RobloxPlayerBeta.dll`.
 
 The release profile uses `panic = "abort"`, fat LTO, one codegen unit and
 stripped symbols. `.cargo/config.toml` adds `+crt-static` so the DLL does not
@@ -506,7 +506,7 @@ decoder path.
 
 1. Close the client.
 2. Back up the original `RobloxPlayerBeta.dll` next to `RobloxPlayerBeta.exe`.
-3. Copy `target\release\roblox_player_beta.dll` over it as
+3. Copy `target\release\RobloxPlayerBeta.dll` over it as
    `RobloxPlayerBeta.dll`.
 4. Start `RobloxPlayerBeta.exe` elevated, directly from the EXE.
 
@@ -566,7 +566,7 @@ creating a single file.
 
 ## Limits
 
-* Bound to client `0.748.0.7481526` (`2c6fd5e09aaf4cfa`).
+* Bound to client `0.749.0.7491426` (`a6be0dc9d0dd480e`).
 * A normal boot reaches 9 of the 18 service rules on its own; the remaining 9
   are covered by the self-test, which dispatches every rule through the real
   VEH and validates the handler output. `PROTECTED_SERVICES_VERIFIED` stays

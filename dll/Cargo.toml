@@ -5,7 +5,7 @@ edition.workspace = true
 publish = false
 
 [lib]
-name = "roblox_player_beta"
+name = "RobloxPlayerBeta"
 crate-type = ["cdylib"]
 
 [dependencies]

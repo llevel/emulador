@@ -11,6 +11,7 @@ mod probes;
 mod services;
 mod state;
 mod util;
+mod violation;
 mod win;
 
 // Stealth state (hidden module extent, hook trampoline) is process-global and

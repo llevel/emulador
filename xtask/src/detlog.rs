@@ -620,24 +620,24 @@ fn json_services(services: &[(u64, Bucket)]) -> String {
 // crate; validate cross-checks the pair against profile.rs so the table cannot
 // drift silently.
 const SERVICES: [(u64, &str); 18] = [
-    (0x009D961A, "Callbacks1"),
-    (0x009DC02A, "Callbacks2"),
-    (0x00E7D7CA, "Callbacks3"),
-    (0x0292C04A, "Callbacks4"),
-    (0x0292EE01, "Callbacks5"),
-    (0x02935261, "Acknowledge1"),
-    (0x034A584C, "Acknowledge2"),
-    (0x034A5877, "Acknowledge3"),
-    (0x04CC081A, "Callbacks6"),
-    (0x04E53076, "Acknowledge4"),
-    (0x04E530A4, "Timing1"),
-    (0x04E530C4, "Notice1"),
-    (0x04E530F8, "Challenge1"),
-    (0x04E53134, "Acknowledge5"),
-    (0x04E537A4, "Acknowledge6"),
-    (0x04E537C1, "Acknowledge7"),
-    (0x04E540CF, "Records1"),
-    (0x04E5411F, "Records2"),
+    (0x00A3622A, "Callbacks1"),
+    (0x00A38C6A, "Callbacks2"),
+    (0x00EF826A, "Callbacks3"),
+    (0x02F5070A, "Callbacks4"),
+    (0x02F531E1, "Callbacks5"),
+    (0x02F56F51, "Acknowledge1"),
+    (0x03AB81CC, "Acknowledge2"),
+    (0x03AB81F7, "Acknowledge3"),
+    (0x04F8FB4A, "Callbacks6"),
+    (0x051216F6, "Acknowledge4"),
+    (0x05121724, "Timing1"),
+    (0x05121744, "Notice1"),
+    (0x05121778, "Challenge1"),
+    (0x051217B4, "Acknowledge5"),
+    (0x05121E24, "Acknowledge6"),
+    (0x05121E41, "Acknowledge7"),
+    (0x0512274F, "Records1"),
+    (0x0512279F, "Records2"),
 ];
 
 fn service_name(rva: u64) -> &'static str {
@@ -837,9 +837,9 @@ mod tests {
 
     #[test]
     fn service_names_resolve_by_return_rva() {
-        assert_eq!(super::service_name(0x009D961A), "Callbacks1");
-        assert_eq!(super::service_name(0x04E5411F), "Records2");
-        assert_eq!(super::service_name(0x04E530A4), "Timing1");
+        assert_eq!(super::service_name(0x00A3622A), "Callbacks1");
+        assert_eq!(super::service_name(0x0512279F), "Records2");
+        assert_eq!(super::service_name(0x05121724), "Timing1");
         assert_eq!(super::service_name(0xDEAD), "unknown");
         assert_eq!(super::SERVICES.len(), 18);
         let mut sorted: Vec<u64> = super::SERVICES.iter().map(|(rva, _)| *rva).collect();

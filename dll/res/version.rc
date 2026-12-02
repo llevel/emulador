@@ -1,6 +1,6 @@
 1 VERSIONINFO
- FILEVERSION 1,1,5,0
- PRODUCTVERSION 1,1,5,0
+ FILEVERSION 1,1,6,0
+ PRODUCTVERSION 1,1,6,0
  FILEFLAGSMASK 0x3fL
  FILEFLAGS 0x0L
  FILEOS 0x40004L
@@ -13,12 +13,12 @@ BEGIN
     BEGIN
       VALUE "CompanyName", "Roblox Corporation"
       VALUE "FileDescription", "Roblox Player"
-      VALUE "FileVersion", "0.748.0.7481526"
+      VALUE "FileVersion", "0.749.0.7491426"
       VALUE "InternalName", "RobloxPlayerBeta.dll"
       VALUE "LegalCopyright", "Copyright (C) Roblox Corporation. All rights reserved."
       VALUE "OriginalFilename", "RobloxPlayerBeta.dll"
       VALUE "ProductName", "Roblox"
-      VALUE "ProductVersion", "0.748.0.7481526"
+      VALUE "ProductVersion", "0.749.0.7491426"
     END
   END
   BLOCK "VarFileInfo"

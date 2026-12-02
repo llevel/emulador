@@ -396,6 +396,7 @@ pub unsafe fn prep() -> bool {
 
     unsafe { win::SetUnhandledExceptionFilter(crash_filter as *mut c_void) };
     spawn_svc_report();
+    // violasi thread masih memakai offset build lama; jangan jalankan sampai di-retarget.
 
     if config::LOAD_MODULE {
         let thread = unsafe {

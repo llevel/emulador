@@ -158,7 +158,7 @@ pub fn payload() -> Option<Vec<u8>> {
     }
 }
 
-// Layout: [.text map 0x6436000][u64 pdata count][pdata count*12]
+// Layout: [.text mapped raw region][u64 pdata count][pdata count*12]
 // .text is copied over TEXT_VSIZE, the alignment pad is zeroed, .pdata is
 // written wholesale. Count must match the profile.
 pub unsafe fn restore(base: *mut u8, payload: &[u8]) -> bool {
@@ -236,7 +236,7 @@ pub unsafe fn sec(base: *mut u8) -> bool {
     }
 }
 
-// Resolve all 900 import slots and poke the resolved addresses into the
+// Resolve every profile import slot and poke the resolved addresses into the
 // client's IAT. Modules are cached by name, exactly like the C++ loop.
 pub unsafe fn imp(base: *mut u8) -> bool {
     if base.is_null() {
@@ -379,6 +379,9 @@ pub unsafe fn proxy(base: *mut u8) -> bool {
     if base.is_null() {
         return false;
     }
+    if p::PROXY_RVA == 0 {
+        return true;
+    }
     let at = unsafe { base.add(p::PROXY_RVA as usize) };
     if unsafe { *at } > 1 {
         return false;
@@ -421,14 +424,21 @@ fn pack(name: &[u8]) -> u64 {
 mod tests {
     use super::*;
     use std::ffi::c_void;
-    use std::path::PathBuf;
+    use std::fs;
+    use std::path::{Path, PathBuf};
 
-    // Optional local fixtures: point EMU_FIXTURES at a folder holding a
-    // decrypted client image plus the raw and compressed payloads. Tests that
-    // need them return early when the variable is unset.
+    fn root() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .to_path_buf()
+    }
+
     fn fixture(name: &str) -> Option<Vec<u8>> {
-        let dir = std::env::var_os("EMU_FIXTURES")?;
-        std::fs::read(PathBuf::from(dir).join(name)).ok()
+        if let Some(dir) = std::env::var_os("EMU_FIXTURES") {
+            return fs::read(PathBuf::from(dir).join(name)).ok();
+        }
+        fs::read(root().parent().unwrap().join("dump").join(name)).ok()
     }
 
     unsafe fn alloc(size: usize) -> *mut u8 {
@@ -595,7 +605,7 @@ mod tests {
     #[test]
     fn restore_rebuilds_decrypted_image() {
         let _guard = crate::testlock::lock();
-        let Some(exe) = fixture("client_decrypted.exe") else {
+        let Some(exe) = fixture("RobloxPlayerBeta_a6be0dc9d0dd480e_decrypted.exe") else {
             return;
         };
         let Some(payload) = fixture("payload.bin") else {
@@ -666,7 +676,7 @@ mod tests {
 
     #[test]
     fn payload_asset_decodes_exactly() {
-        let Some(br) = fixture("payload.br") else {
+        let Some(br) = fixture("payload.br").or_else(|| fs::read(root().join("assets").join("payload.br")).ok()) else {
             return;
         };
         let Some(plain) = fixture("payload.bin") else {
@@ -681,7 +691,7 @@ mod tests {
     #[test]
     fn imp_resolves_every_slot_that_can_load() {
         let _guard = crate::testlock::lock();
-        let Some(exe) = fixture("client_decrypted.exe") else {
+        let Some(exe) = fixture("RobloxPlayerBeta_a6be0dc9d0dd480e_decrypted.exe") else {
             return;
         };
         unsafe {
@@ -734,7 +744,7 @@ mod tests {
                 checked += 1;
             }
             assert!(checked + skipped == p::IMPORTS.len());
-            assert!(checked >= 890, "only {checked} slots checked ({skipped} skipped)");
+            assert!(checked >= p::IMPORTS.len() - 1, "only {checked} slots checked ({skipped} skipped)");
             free(base);
         }
     }
@@ -742,7 +752,7 @@ mod tests {
     #[test]
     fn gate_patches_apply_to_the_decrypted_image() {
         let _guard = crate::testlock::lock();
-        let Some(exe) = fixture("client_decrypted.exe") else {
+        let Some(exe) = fixture("RobloxPlayerBeta_a6be0dc9d0dd480e_decrypted.exe") else {
             return;
         };
         unsafe {
