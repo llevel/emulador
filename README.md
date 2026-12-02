@@ -453,6 +453,12 @@ cargo build --release
 
 Output: `target\release\RobloxPlayerBeta.dll`.
 
+To target a different Roblox client, supply its decrypted EXE, its
+`hyperion*.hpp` profile and the live `RobloxPlayerBeta.exe`, then run
+`python tools/retarget.py <decrypted.exe>` from a local checkout. The generator
+reads the client hash from the EXE name and discovers the matching profile and
+live client automatically; `--hpp` and `--live` override discovery.
+
 The release profile uses `panic = "abort"`, fat LTO, one codegen unit and
 stripped symbols. `.cargo/config.toml` adds `+crt-static` so the DLL does not
 need the Visual C++ runtime.
