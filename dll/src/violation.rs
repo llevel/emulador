@@ -143,24 +143,20 @@ unsafe fn from_heartbeat_job(base: usize) -> Option<usize> {
     if begin == 0 || end <= begin || end - begin > JOB_STRIDE * JOB_SCAN {
         return None;
     }
-    let want0 = read_u64(wanted).unwrap_or(0);
-    let want1 = read_u64(wanted + 8).unwrap_or(0);
-    let mut job = begin;
-    while job < end {
-        let name = read_u64(job + p::HEARTBEAT_NAME_OFFSET as usize).unwrap_or(0) as usize;
-        let name0 = read_u64(name).unwrap_or(0);
-        let name1 = read_u64(name + 8).unwrap_or(0);
-        let embedded0 = read_u64(name0 as usize).unwrap_or(0);
-        let embedded1 = read_u64(name0 as usize + 8).unwrap_or(0);
-        if (name0 == want0 && name1 == want1) || (embedded0 == want0 && embedded1 == want1) {
-            if let Some(ctx) = read_u64(job + JOB_SCRIPT_CONTEXT) {
-                let ctx = ctx as usize;
-                if plausible_script_context(ctx) {
-                    return Some(ctx);
-                }
+    let _ = wanted; // heartbeat string stays in diag; the job name layout varies
+    let mut at = begin;
+    while at < end {
+        // Slots hold job pointers. The ScriptContext sits at job+0x1C0 on
+        // jobs that own one; validate the two marker fields instead of relying
+        // on a name layout that changes between builds.
+        let job = read_u64(at).unwrap_or(0) as usize;
+        if let Some(ctx) = read_u64(job + JOB_SCRIPT_CONTEXT) {
+            let ctx = ctx as usize;
+            if plausible_script_context(ctx) {
+                return Some(ctx);
             }
         }
-        job = job.saturating_add(JOB_STRIDE);
+        at = at.saturating_add(8);
     }
     None
 }
@@ -169,8 +165,12 @@ unsafe fn from_heartbeat_job(base: usize) -> Option<usize> {
 // differ in where the scheduler exposes its DataModel.
 unsafe fn from_arbiter(base: usize) -> Option<usize> {
     let arbiter = read_u64(base + p::RAW_TASKSCHEDULER as usize)? as usize;
-    let datamodel = read_u64(arbiter + ARBITER_TO_DATAMODEL)? as usize;
-    let children_root = read_u64(datamodel + CHILDREN)? as usize;
+    let native = read_u64(arbiter + ARBITER_TO_DATAMODEL)? as usize;
+    // The native owner embeds the Instance subobject; Children lives on that
+    // embedded subobject, not on the owner itself.
+    let instance = native + ARBITER_TO_DATAMODEL;
+    let children_root = read_u64(instance + CHILDREN)
+        .or_else(|| read_u64(native + CHILDREN))? as usize;
     let first_child = read_u64(children_root)? as usize;
     let ctx = read_u64(first_child + SCRIPT_CONTEXT_FROM_CHILD)? as usize;
     plausible_script_context(ctx).then_some(ctx)
@@ -184,23 +184,29 @@ unsafe fn miss_diag(base: usize) {
     }
     LAST_MISS_MS.store(now, Ordering::Release);
     let sched = read_u64(base + p::RAW_TASKSCHEDULER as usize).unwrap_or(0) as usize;
-    let job = read_u64(sched + p::JOB_START as usize).unwrap_or(0) as usize;
+    let begin = read_u64(sched + p::JOB_START as usize).unwrap_or(0) as usize;
     let end = read_u64(sched + p::JOB_START as usize + JOB_END_DELTA).unwrap_or(0) as usize;
-    let name = read_u64(job + p::HEARTBEAT_NAME_OFFSET as usize).unwrap_or(0) as usize;
     let want = base + p::HEARTBEAT_NAME as usize;
-    let dm = read_u64(sched + ARBITER_TO_DATAMODEL).unwrap_or(0) as usize;
-    let children = read_u64(dm + CHILDREN).unwrap_or(0) as usize;
-    let child = read_u64(children).unwrap_or(0) as usize;
-    let ctx = read_u64(child + SCRIPT_CONTEXT_FROM_CHILD).unwrap_or(0) as usize;
     diag(&format!(
-        "miss base={base:X} sched={sched:X} job={job:X} end={end:X} name={name:X} \
-         n0={:X} n1={:X} want={want:X} w0={:X} w1={:X} dm={dm:X} cc={children:X} \
-         child={child:X} ctx={ctx:X}",
-        read_u64(name).unwrap_or(0),
-        read_u64(name + 8).unwrap_or(0),
+        "miss base={base:X} sched={sched:X} slots={begin:X}..{end:X} want={want:X} w0={:X} w1={:X}",
         read_u64(want).unwrap_or(0),
         read_u64(want + 8).unwrap_or(0),
     ));
+    let mut at = begin;
+    let mut shown = 0;
+    while at < end && shown < 6 {
+        let job = read_u64(at).unwrap_or(0) as usize;
+        let name = read_u64(job + p::HEARTBEAT_NAME_OFFSET as usize).unwrap_or(0) as usize;
+        let data = read_u64(name).unwrap_or(0) as usize;
+        diag(&format!(
+            "  slot[{shown}] job={job:X} n18={name:X} d0={:X} d1={:X} c8={:X}",
+            read_u64(data).unwrap_or(0),
+            read_u64(data + 8).unwrap_or(0),
+            read_u64(job + JOB_SCRIPT_CONTEXT).unwrap_or(0),
+        ));
+        at = at.saturating_add(8);
+        shown += 1;
+    }
 }
 
 unsafe fn tick() -> Option<&'static str> {
@@ -284,14 +290,29 @@ mod tests {
             let job = base + 0x2_0000;
             let ctx = base + 0x3_0000;
             ptr::write_unaligned((base + p::RAW_TASKSCHEDULER as usize) as *mut u64, scheduler as u64);
-            ptr::write_unaligned((scheduler + p::JOB_START as usize) as *mut u64, job as u64);
+            let slots = base + 0x7_0000;
+            ptr::write_unaligned((scheduler + p::JOB_START as usize) as *mut u64, slots as u64);
             ptr::write_unaligned(
                 (scheduler + p::JOB_START as usize + JOB_END_DELTA) as *mut u64,
-                (job + JOB_STRIDE) as u64,
+                (slots + 8) as u64,
+            );
+            ptr::write_unaligned(slots as *mut u64, job as u64);
+            let name_obj = base + 0x6_0000;
+            let name_data = base + 0x6_1000;
+            ptr::write_unaligned(name_data as *mut u64, u64::from_le_bytes(*b"Heartbea"));
+            ptr::write_unaligned((name_data + 8) as *mut u64, b't' as u64);
+            ptr::write_unaligned(name_obj as *mut u64, name_data as u64);
+            ptr::write_unaligned(
+                (base + p::HEARTBEAT_NAME as usize) as *mut u64,
+                u64::from_le_bytes(*b"Heartbea"),
+            );
+            ptr::write_unaligned(
+                (base + p::HEARTBEAT_NAME as usize + 8) as *mut u64,
+                b't' as u64,
             );
             ptr::write_unaligned(
                 (job + p::HEARTBEAT_NAME_OFFSET as usize) as *mut u64,
-                (base + p::HEARTBEAT_NAME as usize) as u64,
+                name_obj as u64,
             );
             ptr::write_unaligned((job + JOB_SCRIPT_CONTEXT) as *mut u64, ctx as u64);
             ptr::write_unaligned((ctx + REQUIRE_BYPASS) as *mut u8, 1);
@@ -307,13 +328,14 @@ mod tests {
             let base = alloc(0x940_0000);
             assert_ne!(base, 0);
             let arbiter = base + 0x1_0000;
-            let datamodel = base + 0x2_0000;
+            let native = base + 0x2_0000;
+            let instance = native + ARBITER_TO_DATAMODEL;
             let children = base + 0x3_0000;
             let child = base + 0x4_0000;
             let ctx = base + 0x5_0000;
             ptr::write_unaligned((base + p::RAW_TASKSCHEDULER as usize) as *mut u64, arbiter as u64);
-            ptr::write_unaligned((arbiter + ARBITER_TO_DATAMODEL) as *mut u64, datamodel as u64);
-            ptr::write_unaligned((datamodel + CHILDREN) as *mut u64, children as u64);
+            ptr::write_unaligned((arbiter + ARBITER_TO_DATAMODEL) as *mut u64, native as u64);
+            ptr::write_unaligned((instance + CHILDREN) as *mut u64, children as u64);
             ptr::write_unaligned(children as *mut u64, child as u64);
             ptr::write_unaligned((child + SCRIPT_CONTEXT_FROM_CHILD) as *mut u64, ctx as u64);
             ptr::write_unaligned((ctx + REQUIRE_BYPASS) as *mut u8, 0);
