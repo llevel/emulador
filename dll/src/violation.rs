@@ -10,12 +10,13 @@ use crate::{state, util, win};
 use core::ffi::c_void;
 use core::mem;
 use core::ptr;
-use core::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use std::io::Write;
 
 static DIAG: AtomicU8 = AtomicU8::new(0);
 static LAST_CTX: AtomicUsize = AtomicUsize::new(0);
 static LAST_PATH: AtomicU8 = AtomicU8::new(0);
+static LAST_MISS_MS: AtomicU64 = AtomicU64::new(0);
 
 fn diag(msg: &str) {
     let _ = DIAG.swap(1, Ordering::AcqRel);
@@ -142,10 +143,16 @@ unsafe fn from_heartbeat_job(base: usize) -> Option<usize> {
     if begin == 0 || end <= begin || end - begin > JOB_STRIDE * JOB_SCAN {
         return None;
     }
+    let want0 = read_u64(wanted).unwrap_or(0);
+    let want1 = read_u64(wanted + 8).unwrap_or(0);
     let mut job = begin;
     while job < end {
         let name = read_u64(job + p::HEARTBEAT_NAME_OFFSET as usize).unwrap_or(0) as usize;
-        if name == wanted {
+        let name0 = read_u64(name).unwrap_or(0);
+        let name1 = read_u64(name + 8).unwrap_or(0);
+        let embedded0 = read_u64(name0 as usize).unwrap_or(0);
+        let embedded1 = read_u64(name0 as usize + 8).unwrap_or(0);
+        if (name0 == want0 && name1 == want1) || (embedded0 == want0 && embedded1 == want1) {
             if let Some(ctx) = read_u64(job + JOB_SCRIPT_CONTEXT) {
                 let ctx = ctx as usize;
                 if plausible_script_context(ctx) {
@@ -169,6 +176,33 @@ unsafe fn from_arbiter(base: usize) -> Option<usize> {
     plausible_script_context(ctx).then_some(ctx)
 }
 
+unsafe fn miss_diag(base: usize) {
+    let now = unsafe { win::GetTickCount64() };
+    let last = LAST_MISS_MS.load(Ordering::Acquire);
+    if now.wrapping_sub(last) < 5000 {
+        return;
+    }
+    LAST_MISS_MS.store(now, Ordering::Release);
+    let sched = read_u64(base + p::RAW_TASKSCHEDULER as usize).unwrap_or(0) as usize;
+    let job = read_u64(sched + p::JOB_START as usize).unwrap_or(0) as usize;
+    let end = read_u64(sched + p::JOB_START as usize + JOB_END_DELTA).unwrap_or(0) as usize;
+    let name = read_u64(job + p::HEARTBEAT_NAME_OFFSET as usize).unwrap_or(0) as usize;
+    let want = base + p::HEARTBEAT_NAME as usize;
+    let dm = read_u64(sched + ARBITER_TO_DATAMODEL).unwrap_or(0) as usize;
+    let children = read_u64(dm + CHILDREN).unwrap_or(0) as usize;
+    let child = read_u64(children).unwrap_or(0) as usize;
+    let ctx = read_u64(child + SCRIPT_CONTEXT_FROM_CHILD).unwrap_or(0) as usize;
+    diag(&format!(
+        "miss base={base:X} sched={sched:X} job={job:X} end={end:X} name={name:X} \
+         n0={:X} n1={:X} want={want:X} w0={:X} w1={:X} dm={dm:X} cc={children:X} \
+         child={child:X} ctx={ctx:X}",
+        read_u64(name).unwrap_or(0),
+        read_u64(name + 8).unwrap_or(0),
+        read_u64(want).unwrap_or(0),
+        read_u64(want + 8).unwrap_or(0),
+    ));
+}
+
 unsafe fn tick() -> Option<&'static str> {
     let base = state::base() as usize;
     if base == 0 {
@@ -177,7 +211,13 @@ unsafe fn tick() -> Option<&'static str> {
 
     let (ctx, path) = match from_heartbeat_job(base) {
         Some(ctx) => (ctx, "heartbeat"),
-        None => (from_arbiter(base)?, "arbiter"),
+        None => match from_arbiter(base) {
+            Some(ctx) => (ctx, "arbiter"),
+            None => {
+                miss_diag(base);
+                return None;
+            }
+        },
     };
     let path_id = if path == "heartbeat" { 1u8 } else { 2u8 };
     if LAST_CTX.load(Ordering::Acquire) != ctx || LAST_PATH.load(Ordering::Acquire) != path_id {
