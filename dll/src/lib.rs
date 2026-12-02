@@ -36,6 +36,7 @@ use core::ffi::c_void;
 extern "system" fn DllMain(instance: *mut c_void, reason: u32, _reserved: *mut c_void) -> i32 {
     match reason {
         win::DLL_PROCESS_ATTACH => {
+            config::init();
             state::set_self(instance);
             std::panic::set_hook(Box::new(|info| {
                 detlog::fatal(&format!("panic: {info}"));

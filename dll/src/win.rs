@@ -213,6 +213,7 @@ pub fn module_base() -> *mut u8 {
 pub type LSTATUS = i32;
 
 pub const ERROR_SUCCESS: LSTATUS = 0;
+pub const HKEY_CURRENT_USER: usize = 0x8000_0001;
 pub const HKEY_LOCAL_MACHINE: usize = 0x8000_0002;
 pub const KEY_READ: DWORD = 0x0002_0019;
 pub const REG_SZ: DWORD = 1;

@@ -364,7 +364,7 @@ pub fn seed() -> bool {
     if !config::RAND_HWID && !config::RAND_ID {
         return true;
     }
-    if !config::ROTATE_HWID {
+    if !config::rotate_hwid() {
         if let Some(value) = stable_seed() {
             state::set_seed(value);
             crate::detlog::trace("seed stable");

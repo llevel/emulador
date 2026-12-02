@@ -16,7 +16,9 @@ use core::fmt::Write as _;
 use core::ptr;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
-pub const ENABLED: bool = config::DEBUG_LOG;
+pub fn enabled() -> bool {
+    config::debug_log()
+}
 
 // The shared ring can exist without the JSONL sink. `EMU_OBSERVE=1` asks for
 // live observability from a release build, which must never touch disk.
@@ -973,11 +975,11 @@ fn qpc_freq() -> u64 {
 }
 
 pub fn det_init() -> bool {
-    let live = ENABLED || observe();
+    let live = enabled() || observe();
     if !live {
         return true;
     }
-    unsafe { open(state::dir(), state::base() as u64, 0, ENABLED) }
+    unsafe { open(state::dir(), state::base() as u64, 0, enabled()) }
 }
 
 pub unsafe fn det_close() {
@@ -1065,7 +1067,7 @@ pub fn det(
 }
 
 pub fn trace(text: &str) {
-    if !ENABLED {
+    if !enabled() {
         return;
     }
     unsafe { write_trace(state::dir(), text.as_bytes()) }
@@ -1086,7 +1088,7 @@ pub fn fatal(text: &str) {
 }
 
 pub fn trace_bytes(text: &[u8]) {
-    if !ENABLED {
+    if !enabled() {
         return;
     }
     unsafe { write_trace(state::dir(), text) }
@@ -1749,7 +1751,7 @@ mod tests {
         // not run beside a test that has one open.
         let _guard = crate::testlock::lock();
         // The release configuration compiles the sink out.
-        if !ENABLED {
+        if !enabled() {
             unsafe { close() };
             assert!(!ACTIVE.load(Ordering::Acquire));
             det(

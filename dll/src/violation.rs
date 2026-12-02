@@ -346,7 +346,7 @@ mod tests {
 }
 
 pub fn spawn() {
-    if !config::VIOLATION_ENABLE {
+    if !config::violation_enable() {
         return;
     }
     let _ = util::wr; // keep the write helper linked for future data patches

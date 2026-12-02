@@ -609,7 +609,7 @@ unsafe extern "system" fn send_to(
 // kDebugLog is false, so the C++ udpLog compiles to a no-op. Keep the shape.
 #[allow(unused_variables)]
 fn udp_log(tag: &[u8], caller: usize, buf: *mut u8, len: u32, to: *const c_void) {
-    if !config::DEBUG_LOG {
+    if !config::debug_log() {
         return;
     }
 }

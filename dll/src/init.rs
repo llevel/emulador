@@ -378,9 +378,13 @@ pub unsafe fn init() -> bool {
     let Some(token) = image::token() else {
         return fail("FAIL token", 0xE00C);
     };
-    // kMux write stays disabled: the profile RVA lands in shifted .data for
-    // this build and would clobber an unrelated client global.
-    let _ = (token, config::MUX_WRITE);
+    if config::mux_write() {
+        let bytes = token.to_le_bytes();
+        if !unsafe { util::poke(base.add(p::MUX_RVA as usize) as *mut c_void, &bytes) } {
+            return fail("FAIL mux", 0xE011);
+        }
+        trace("ok mux");
+    }
 
     let table = unsafe { base.add(p::UNWIND_RVA as usize) };
     if unsafe { win::RtlAddFunctionTable(table as *mut c_void, p::UNWIND_COUNT, base as u64) } == 0 {
@@ -407,7 +411,7 @@ pub unsafe fn prep() -> bool {
     }
 
     let base = state::base();
-    if config::TLS_ENABLE {
+    if config::tls_enable() {
         for &rva in p::TLS_RVAS.iter() {
             if rva == 0 {
                 continue;
@@ -555,7 +559,7 @@ extern "system" fn svc_report(_: *mut c_void) -> u32 {
     // carries the elapsed seconds. Only a build with the log sink has anywhere
     // to put these lines. The cadence backs off to 2 min so an idle session does
     // not rotate boot.log with identical lines.
-    if detlog::ENABLED {
+    if detlog::enabled() {
         let mut wait = 15_000u32;
         loop {
             unsafe { win::Sleep(wait) };
@@ -568,7 +572,7 @@ extern "system" fn svc_report(_: *mut c_void) -> u32 {
 }
 
 fn spawn_svc_report() {
-    if !detlog::ENABLED {
+    if !detlog::enabled() {
         return;
     }
     let thread = unsafe {

@@ -451,6 +451,12 @@ Requirements:
 cargo build --release
 ```
 
+Five flags are read at DLL attach from `HKCU\Software\Emu4080` as DWORD
+values, with `EMU_DEBUG_LOG`, `EMU_ROTATE_HWID`, `EMU_TLS_ENABLE`,
+`EMU_MUX_WRITE`, and `EMU_VIOLATION_ENABLE` as environment fallbacks. Registry
+wins; values are `1`/`0` or `true`/`false`. Defaults: debug off, HWID rotation,
+TLS, and violation fixer on; mux write off.
+
 Output: `target\release\RobloxPlayerBeta.dll`.
 
 To target a different Roblox client, supply its decrypted EXE, its
