@@ -2,6 +2,9 @@
 // Feature switches from config/config.h; wired up by later milestones.
 
 pub const RAND_HWID: bool = true;
+// Fresh identity material on every process start; stable MachineGuid seeding
+// stays available by flipping this to false.
+pub const ROTATE_HWID: bool = true;
 pub const RAND_ID: bool = true;
 pub const LOAD_MODULE: bool = true;
 pub const STEALTH: bool = true;

@@ -337,32 +337,53 @@ pub fn stable_seed() -> Option<u32> {
     Some(derive_seed(b"emu-4080-hwid-v1", &guid))
 }
 
-pub fn seed() -> bool {
-    if !config::RAND_HWID && !config::RAND_ID {
-        return true;
-    }
-    if let Some(value) = stable_seed() {
-        state::set_seed(value);
-        crate::detlog::trace("seed stable");
-        return true;
-    }
-    // A failed registry read must not fail a boot. The random fallback is the
-    // old behaviour: still unique, just not stable across launches.
-    crate::detlog::trace("seed random");
-    let mut value = 0u32;
+/// Per-launch seed. BCrypt supplies the entropy, then the tick count and PID
+/// fold in so two launches can never land on the same seed in practice.
+pub fn rotating_seed() -> Option<u32> {
+    let mut random = 0u32;
     let st = unsafe {
         win::BCryptGenRandom(
             ptr::null_mut(),
-            &mut value as *mut u32 as *mut u8,
+            &mut random as *mut u32 as *mut u8,
             4,
             win::BCRYPT_USE_SYSTEM_PREFERRED_RNG,
         )
     };
-    if st < 0 || value == 0 {
-        return false;
+    let tick = unsafe { win::GetTickCount64() };
+    let pid = unsafe { win::GetCurrentProcessId() } as u64;
+    let material = random.to_le_bytes();
+    let clock = derive_seed(b"emu-4080-hwid-rotate-v1", &material)
+        ^ derive_seed(b"emu-4080-hwid-clock-v1", &(tick ^ (pid << 32)).to_le_bytes());
+    if st < 0 || clock == 0 {
+        return None;
     }
-    state::set_seed(value);
-    true
+    Some(clock)
+}
+
+pub fn seed() -> bool {
+    if !config::RAND_HWID && !config::RAND_ID {
+        return true;
+    }
+    if !config::ROTATE_HWID {
+        if let Some(value) = stable_seed() {
+            state::set_seed(value);
+            crate::detlog::trace("seed stable");
+            return true;
+        }
+    }
+    if let Some(value) = rotating_seed() {
+        state::set_seed(value);
+        crate::detlog::trace("seed random");
+        return true;
+    }
+    crate::detlog::trace("seed stable");
+    match stable_seed() {
+        Some(value) => {
+            state::set_seed(value);
+            true
+        }
+        None => false,
+    }
 }
 
 unsafe extern "system" fn firmware(provider: u32, id: u32, buf: *mut c_void, len: u32) -> u32 {
@@ -863,6 +884,16 @@ mod tests {
         assert_ne!(base, derive_seed(b"emu-4080-hwid-v1", b"guid-b"));
         assert_ne!(base, derive_seed(b"other-tag", b"guid-a"));
         assert_ne!(base, 0);
+    }
+
+    #[test]
+    fn rotation_material_changes_with_clock_and_pid() {
+        let first = derive_seed(b"emu-4080-hwid-clock-v1", &(1u64 ^ (100u64 << 32)).to_le_bytes());
+        let second = derive_seed(b"emu-4080-hwid-clock-v1", &(2u64 ^ (100u64 << 32)).to_le_bytes());
+        let third = derive_seed(b"emu-4080-hwid-clock-v1", &(1u64 ^ (101u64 << 32)).to_le_bytes());
+        assert_ne!(first, second);
+        assert_ne!(first, third);
+        assert_ne!(first, 0);
     }
 
     #[test]
