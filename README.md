@@ -11,6 +11,13 @@ service rules in `dll/src/profile.rs` are bound to that build.
 
 ---
 
+## CI and releases
+
+Pushes to `main` and pull requests build and test the workspace on Windows.
+Pushing a `v*` tag publishes a GitHub release with generated notes and source
+archives. The repository is code-only, so CI builds without the Brotli payload
+(`EMU_ALLOW_NO_PAYLOAD=1`) and no DLL is attached to a release.
+
 ## How it works
 
 ### 1. Loader hand-off
